@@ -9,6 +9,15 @@ type UpdaterConfig = {
   yamlPath?: string;
   nestedYamlPath?: string;
   containerName?: string;
+  updates?: Array<{
+    image: string;
+    yamlPath?: string;
+    nestedYamlPath?: string;
+    containerName?: string;
+    yaml_path?: string;
+    nested_yaml_path?: string;
+    container_name?: string;
+  }>;
   manifestRepo: string;
   manifestPath: string;
   branch: string;
@@ -22,6 +31,7 @@ type PrivateUpdater = {
     newValue: string,
     nestedPath?: string
   ) => boolean;
+  applyConfiguredUpdates: (doc: ReturnType<typeof parseDocument>) => boolean;
   directUpdate: (
     octokit: {
       repos: {
@@ -80,6 +90,47 @@ jest.mock('@restack/github-app-client', () => ({
 }));
 
 describe('K8sManifestUpdater', () => {
+  it('should apply multiple nested YAML updates to one manifest document', () => {
+    const manifest = `
+apps:
+  - name: deepfx
+    source:
+      helm:
+        values: |
+          strategy-010101:
+            image:
+              tag: main-old
+          strategy-010102:
+            image:
+              tag: main-old
+`;
+    const updater = createUpdater({
+      image: '',
+      yamlPath: '',
+      nestedYamlPath: '',
+      updates: [
+        {
+          image: 'main-new',
+          yaml_path: 'apps[name=deepfx].source.helm.values',
+          nested_yaml_path: 'strategy-010101.image.tag'
+        },
+        {
+          image: 'main-new',
+          yaml_path: 'apps[name=deepfx].source.helm.values',
+          nested_yaml_path: 'strategy-010102.image.tag'
+        }
+      ]
+    });
+    const doc = parseDocument(manifest);
+
+    const updated = updater.applyConfiguredUpdates(doc);
+
+    expect(updated).toBe(true);
+    const newManifest = doc.toString();
+    expect(newManifest).toContain('strategy-010101:\n            image:\n              tag: main-new');
+    expect(newManifest).toContain('strategy-010102:\n            image:\n              tag: main-new');
+  });
+
   it('should update nested YAML in helm chart values', () => {
     const manifest = `
 apps:

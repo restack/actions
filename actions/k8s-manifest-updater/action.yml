@@ -16,8 +16,8 @@ inputs:
     description: 'GitHub App Installation ID'
     required: false
   image:
-    description: 'The new image to set (e.g. my-image:v2)'
-    required: true
+    description: 'The new image to set (e.g. my-image:v2). Required unless updates is provided.'
+    required: false
   yaml_path:
     description: 'Path to the field to update (e.g. spec.template.spec.containers[0].image). Supports array selection like apps[name=my-app].'
     required: false
@@ -26,6 +26,9 @@ inputs:
     required: false
   container_name:
     description: 'Deprecated: Use yaml_path instead. The name of the container to update.'
+    required: false
+  updates:
+    description: 'YAML array of update objects with image, yaml_path, nested_yaml_path, and/or container_name. All updates are applied to one fetched manifest and committed atomically.'
     required: false
   manifest_repo:
     description: 'Repository containing manifests'

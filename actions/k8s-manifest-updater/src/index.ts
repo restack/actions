@@ -10,10 +10,21 @@ interface Config {
   yamlPath?: string;
   nestedYamlPath?: string;
   containerName?: string;
+  updates?: UpdateSpec[];
   manifestRepo: string;
   manifestPath: string;
   branch: string;
   createPr: boolean;
+}
+
+interface UpdateSpec {
+  image: string;
+  yamlPath?: string;
+  nestedYamlPath?: string;
+  containerName?: string;
+  yaml_path?: string;
+  nested_yaml_path?: string;
+  container_name?: string;
 }
 
 export class K8sManifestUpdater extends BaseAction {
@@ -50,14 +61,7 @@ export class K8sManifestUpdater extends BaseAction {
         const content = Buffer.from(file.content, 'base64').toString();
         const doc = parseDocument(content);
 
-        let updated = false;
-
-        if (config.yamlPath) {
-          updated = this.updateYamlPath(doc, config.yamlPath, config.image, config.nestedYamlPath);
-        } else {
-          // Legacy behavior
-          updated = this.updateLegacy(doc, config.image, config.containerName);
-        }
+        const updated = this.applyConfiguredUpdates(doc);
 
         if (!updated) {
           this.log('No changes made to manifest');
@@ -102,6 +106,38 @@ export class K8sManifestUpdater extends BaseAction {
       }
     }
     return false;
+  }
+
+  private applyConfiguredUpdates(doc: Document): boolean {
+    const config = this.config as Config;
+    const updates = config.updates?.length
+      ? config.updates
+      : [{
+        image: config.image,
+        yamlPath: config.yamlPath,
+        nestedYamlPath: config.nestedYamlPath,
+        containerName: config.containerName
+      }];
+
+    let updated = false;
+    for (const rawUpdate of updates) {
+      const update = this.normalizeUpdate(rawUpdate);
+      const updateApplied = update.yamlPath
+        ? this.updateYamlPath(doc, update.yamlPath, update.image, update.nestedYamlPath)
+        : this.updateLegacy(doc, update.image, update.containerName);
+      updated = updated || updateApplied;
+    }
+
+    return updated;
+  }
+
+  private normalizeUpdate(update: UpdateSpec): UpdateSpec {
+    return {
+      image: update.image,
+      yamlPath: update.yamlPath || update.yaml_path,
+      nestedYamlPath: update.nestedYamlPath || update.nested_yaml_path,
+      containerName: update.containerName || update.container_name
+    };
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -254,20 +290,24 @@ export class K8sManifestUpdater extends BaseAction {
 
   private getCommitInfo(): { scope: string; imageTag: string; imageName?: string } {
     const config = this.config as Config;
+    const primaryUpdate = config.updates?.[0] ? this.normalizeUpdate(config.updates[0]) : undefined;
+    const image = config.image || primaryUpdate?.image || '';
+    const yamlPath = config.yamlPath || primaryUpdate?.yamlPath;
+    const containerName = config.containerName || primaryUpdate?.containerName;
 
-    const imageParts = config.image.split(':');
+    const imageParts = image.split(':');
     const imageTag = imageParts.pop() || 'latest';
     const imagePath = imageParts.join(':');
     const imageName = imagePath.split('/').pop() || undefined;
 
     let scope = '';
-    if (config.yamlPath) {
-      const match = config.yamlPath.match(/\[name=([^\]]+)\]/);
+    if (yamlPath) {
+      const match = yamlPath.match(/\[name=([^\]]+)\]/);
       if (match) scope = match[1];
     }
 
-    if (!scope && config.containerName) {
-      scope = config.containerName;
+    if (!scope && containerName) {
+      scope = containerName;
     }
 
     if (!scope) {
@@ -279,14 +319,16 @@ export class K8sManifestUpdater extends BaseAction {
 
   private getUpdateType(): 'image' | 'helm' | undefined {
     const config = this.config as Config;
-    const yamlPath = config.yamlPath?.toLowerCase();
-    const nestedYamlPath = config.nestedYamlPath?.toLowerCase();
+    const primaryUpdate = config.updates?.[0] ? this.normalizeUpdate(config.updates[0]) : undefined;
+    const yamlPath = (config.yamlPath || primaryUpdate?.yamlPath)?.toLowerCase();
+    const nestedYamlPath = (config.nestedYamlPath || primaryUpdate?.nestedYamlPath)?.toLowerCase();
+    const containerName = config.containerName || primaryUpdate?.containerName;
 
     if (yamlPath?.includes('targetrevision')) {
       return 'helm';
     }
 
-    if (!config.yamlPath || config.containerName) {
+    if (!yamlPath || containerName) {
       return 'image';
     }
 
@@ -331,6 +373,17 @@ interface PathPart {
   };
 }
 
+function parseUpdatesInput(input: string): UpdateSpec[] | undefined {
+  if (!input.trim()) return undefined;
+
+  const parsed = parseDocument(input).toJSON();
+  if (!Array.isArray(parsed)) {
+    throw new Error('updates input must be a YAML array');
+  }
+
+  return parsed as UpdateSpec[];
+}
+
 // Entry point
 new K8sManifestUpdater({
   appId: core.getInput('app_id'),
@@ -340,6 +393,7 @@ new K8sManifestUpdater({
   yamlPath: core.getInput('yaml_path'),
   nestedYamlPath: core.getInput('nested_yaml_path'),
   containerName: core.getInput('container_name'),
+  updates: parseUpdatesInput(core.getInput('updates')),
   manifestRepo: core.getInput('manifest_repo'),
   manifestPath: core.getInput('manifest_path') || 'k8s/deployment.yaml',
   branch: core.getInput('branch') || 'main',
